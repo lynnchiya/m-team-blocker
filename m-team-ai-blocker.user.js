@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         M-Team AI破解屏蔽 / 时间筛选 / 本地NAS与种子目录查重器
 // @namespace    https://kp.m-team.cc/
-// @version      1.4.0
+// @version      1.5.0
 // @description  屏蔽 M-Team (kp.m-team.cc) 中带有「AI破解」等标记的种子，支持按发布时间筛选，并可分别扫描本地/NAS视频目录与已完成 .torrent 种子目录自动查重屏蔽
 // @author       LynnChiya, Antigravity
 // @homepageURL  https://github.com/Lynnchiya/m-team-blocker
@@ -24,7 +24,7 @@
 (function () {
     'use strict';
 
-    const SCRIPT_VERSION = '1.4.0';
+    const SCRIPT_VERSION = '1.5.0';
     const STORAGE_KEY = 'mt_ai_blocker_config_v1';
     const NAS_INDEX_STORAGE_KEY = 'mt_ai_blocker_nas_index_v1';
     const TORRENT_INDEX_STORAGE_KEY = 'mt_ai_blocker_torrent_index_v1';
@@ -52,6 +52,7 @@
         torrentDirEnabled: true,  // 已完成 .torrent 种子目录屏蔽开关（如 Z:\Torrents\finished，有索引后生效）
         torrentMatchMode: 'smart', // 'smart' (ID + 番号/片名智能查重) | 'exact' (仅精准 ID/同名)
         hideCompleted: false,     // 屏蔽 M-Team 已下载完成（绿色 ✓）的种子
+        hideIncomplete: false,    // 屏蔽 M-Team 未下载完成（灰色进度条，无绿色 ✓）的种子
         showFloatingButton: true,
         keywords: [
             'AI破解',
@@ -204,6 +205,7 @@
                         : DEFAULT_CONFIG.torrentDirEnabled,
                 torrentMatchMode: parsed.torrentMatchMode === 'exact' ? 'exact' : 'smart',
                 hideCompleted: Boolean(parsed.hideCompleted),
+                hideIncomplete: Boolean(parsed.hideIncomplete),
                 showFloatingButton:
                     typeof parsed.showFloatingButton === 'boolean'
                         ? parsed.showFloatingButton
@@ -323,6 +325,7 @@
     let blockedByNasCount = 0;
     let blockedByTorrentCount = 0;
     let blockedByCompletedCount = 0;
+    let blockedByIncompleteCount = 0;
     let menuIds = [];
     let menuRegisteredOnce = false;
     let panelOpen = false;
@@ -3316,6 +3319,27 @@
         return null;
     }
 
+    function checkIncompleteTorrent(container) {
+        if (!config.hideIncomplete) return null;
+        const progressEl = container.querySelector('.ant-progress, [role="progressbar"]');
+        if (!progressEl) return null;
+        if (
+            progressEl.classList.contains('ant-progress-status-success') ||
+            progressEl.querySelector('.anticon-check-circle')
+        ) {
+            return null;
+        }
+        const rawVal = progressEl.getAttribute('aria-valuenow');
+        if (rawVal !== null && rawVal !== '') {
+            const numVal = parseFloat(rawVal);
+            if (!Number.isNaN(numVal)) {
+                if (numVal >= 100) return null;
+                return `M-Team 未下载完成（${Math.round(numVal)}%）`;
+            }
+        }
+        return 'M-Team 未下载完成（灰色进度条）';
+    }
+
     // ==================== 应用屏蔽状态（仅修改 CSS 类，绝不删除 React 节点） ====================
 
     function getReasonBadgeHost(el) {
@@ -3387,11 +3411,12 @@
         const nasActive = isNasFilterActive();
         const torrentActive = isTorrentDirFilterActive();
         const completedActive = Boolean(config.hideCompleted);
+        const incompleteActive = Boolean(config.hideIncomplete);
 
         if (
             !config.enabled ||
             isDetailPage() ||
-            (!keywordActive && !dateBounds.active && !nasActive && !torrentActive && !completedActive)
+            (!keywordActive && !dateBounds.active && !nasActive && !torrentActive && !completedActive && !incompleteActive)
         ) {
             for (const el of previouslyMarked) {
                 clearElementState(el);
@@ -3402,6 +3427,7 @@
             blockedByNasCount = 0;
             blockedByTorrentCount = 0;
             blockedByCompletedCount = 0;
+            blockedByIncompleteCount = 0;
             updateUIStatus();
             return;
         }
@@ -3413,6 +3439,7 @@
         let byNas = 0;
         let byTorrent = 0;
         let byCompleted = 0;
+        let byIncomplete = 0;
 
         for (const container of containers) {
             const matchedKeyword = keywordActive ? checkKeywordRules(container) : null;
@@ -3420,8 +3447,9 @@
             const matchedNas = nasActive ? checkNasDuplicate(container) : null;
             const matchedTorrent = torrentActive ? checkTorrentDirDuplicate(container) : null;
             const matchedCompleted = completedActive ? checkCompletedTorrent(container) : null;
+            const matchedIncomplete = incompleteActive ? checkIncompleteTorrent(container) : null;
 
-            if (matchedKeyword || matchedDate || matchedNas || matchedTorrent || matchedCompleted) {
+            if (matchedKeyword || matchedDate || matchedNas || matchedTorrent || matchedCompleted || matchedIncomplete) {
                 const reasons = [];
                 if (matchedKeyword) {
                     byTag++;
@@ -3443,6 +3471,10 @@
                     byCompleted++;
                     reasons.push(matchedCompleted);
                 }
+                if (matchedIncomplete) {
+                    byIncomplete++;
+                    reasons.push(matchedIncomplete);
+                }
                 applyBlockedState(container, reasons.join(' + '));
                 total++;
             } else if (container.hasAttribute(ATTR_MATCHED)) {
@@ -3462,6 +3494,7 @@
         blockedByNasCount = byNas;
         blockedByTorrentCount = byTorrent;
         blockedByCompletedCount = byCompleted;
+        blockedByIncompleteCount = byIncomplete;
         updateUIStatus();
     }
 
@@ -3954,6 +3987,10 @@
                     <span class="mt-label" title="屏蔽 M-Team 列表底部带绿色 ✓ 已下载完成进度条的种子">屏蔽已完成（绿色 ✓）</span>
                     <input type="checkbox" class="mt-checkbox" data-role="hideCompleted" />
                 </div>
+                <div class="mt-row">
+                    <span class="mt-label" title="屏蔽 M-Team 列表底部带灰色未完成进度条（0%–99%，无绿色 ✓）的种子，不影响从未下载过的种子">屏蔽未下载完成（灰色进度条）</span>
+                    <input type="checkbox" class="mt-checkbox" data-role="hideIncomplete" />
+                </div>
 
                 <div class="mt-section">
                     <div class="mt-section-title">
@@ -4076,6 +4113,7 @@
         const closeBtn = root.querySelector('.mt-panel-close');
         const enabledInput = root.querySelector('input[data-role="enabled"]');
         const hideCompletedInput = root.querySelector('input[data-role="hideCompleted"]');
+        const hideIncompleteInput = root.querySelector('input[data-role="hideIncomplete"]');
         const modeButtons = root.querySelectorAll('button[data-mode]');
 
         // NAS refs
@@ -4135,6 +4173,7 @@
             pillDate,
             enabledInput,
             hideCompletedInput,
+            hideIncompleteInput,
             modeButtons,
             nasEnabledInput,
             nasBody,
@@ -4190,6 +4229,14 @@
             saveConfig(config);
             scanAndFilter();
         });
+
+        if (hideIncompleteInput) {
+            hideIncompleteInput.addEventListener('change', () => {
+                config.hideIncomplete = hideIncompleteInput.checked;
+                saveConfig(config);
+                scanAndFilter();
+            });
+        }
 
         modeButtons.forEach(btn => {
             btn.addEventListener('click', () => {
@@ -4681,6 +4728,9 @@
         if (!uiRefs) return;
         uiRefs.enabledInput.checked = config.enabled;
         uiRefs.hideCompletedInput.checked = config.hideCompleted;
+        if (uiRefs.hideIncompleteInput) {
+            uiRefs.hideIncompleteInput.checked = config.hideIncomplete;
+        }
         uiRefs.modeButtons.forEach(btn => {
             btn.classList.toggle('is-active', btn.dataset.mode === config.displayMode);
         });
@@ -4772,6 +4822,7 @@
         if (blockedByNasCount > 0) parts.push(`NAS ${blockedByNasCount}`);
         if (blockedByTorrentCount > 0) parts.push(`种子目录 ${blockedByTorrentCount}`);
         if (blockedByCompletedCount > 0) parts.push(`已完成 ${blockedByCompletedCount}`);
+        if (blockedByIncompleteCount > 0) parts.push(`未完成 ${blockedByIncompleteCount}`);
         const detailText = parts.length > 0 ? `（${parts.join(' · ')}）` : '';
 
         uiRefs.pill.title = config.enabled
